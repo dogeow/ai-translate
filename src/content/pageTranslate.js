@@ -29,8 +29,13 @@ const PAGE_TRANSLATE_PENDING_CLASS = "ollama-page-translate-pending";
 const PAGE_TRANSLATE_WRAP_CLASS = "ollama-pt-wrap";
 const PAGE_TRANSLATE_ORIG_CLASS = "ollama-pt-orig";
 const PAGE_TRANSLATE_TRANS_CLASS = "ollama-pt-trans";
+const PAGE_TRANSLATE_CONTROL_TEXT_CLASS = "ollama-pt-control-text";
 const DISPLAY_MODE_CLASS_PREFIX = "ollama-pt-mode-";
-export const PAGE_TRANSLATE_DISPLAY_MODES = ["translation", "original", "bilingual"];
+export const PAGE_TRANSLATE_DISPLAY_MODES = [
+  "translation",
+  "original",
+  "bilingual",
+];
 const DEFAULT_DISPLAY_MODE = "translation";
 
 function applyDisplayModeClass(mode) {
@@ -56,20 +61,20 @@ const RATE_LIMIT_ERROR_RE =
   /(?:\b429\b|rate[ -]?limit|too many requests|usage limit|quota)/i;
 const INTERACTIVE_SELECTOR = [
   "a",
-  "button",
   "summary",
-  "label",
-  '[role="button"]',
+  '[role="button"]:not(button)',
   '[role="link"]',
   '[role="menuitem"]',
   '[role="option"]',
   '[role="switch"]',
   '[role="tab"]',
   '[role="treeitem"]',
-  '[role="checkbox"]',
-  '[role="radio"]',
   "[data-no-translate]",
 ].join(", ");
+// 表单的可见文案可以翻译；输入框、选项值和用户答案仍由上面的
+// IGNORE_TAGS / isEditable 保护。仅替换文本节点，保留原控件及监听器。
+const CONTROL_TEXT_SELECTOR =
+  'label, button, [role="checkbox"], [role="radio"]';
 
 function normalizeText(text) {
   return String(text || "")
@@ -91,10 +96,24 @@ function rectIntersectsViewport(rect) {
   );
 }
 
-function isElementRenderable(element) {
+function getElementRect(element, scanContext) {
+  if (!scanContext.rects.has(element)) {
+    scanContext.rects.set(element, element.getBoundingClientRect());
+  }
+  return scanContext.rects.get(element);
+}
+
+function isElementRenderable(element, scanContext) {
   if (!element || !(element instanceof HTMLElement)) return false;
+  const visited = [];
+  let visible = true;
   let current = element;
   while (current && current instanceof HTMLElement) {
+    if (scanContext.visibility.has(current)) {
+      visible = scanContext.visibility.get(current);
+      break;
+    }
+    visited.push(current);
     const style = window.getComputedStyle(current);
     if (
       style.display === "none" ||
@@ -103,17 +122,15 @@ function isElementRenderable(element) {
       current.hidden ||
       current.getAttribute("aria-hidden") === "true"
     ) {
-      return false;
+      visible = false;
+      break;
     }
     current = current.parentElement;
   }
-
-  return hasRenderableRect(element.getBoundingClientRect());
-}
-
-function isElementInViewport(element) {
-  if (!element || !(element instanceof HTMLElement)) return false;
-  return rectIntersectsViewport(element.getBoundingClientRect());
+  for (const ancestor of visited) {
+    scanContext.visibility.set(ancestor, visible);
+  }
+  return visible && hasRenderableRect(getElementRect(element, scanContext));
 }
 
 function computeOffscreenDistance(rect) {
@@ -252,8 +269,7 @@ export function createVisualPageTranslator({
     });
   }
 
-  function isNodeEligible(node, options = {}) {
-    const { allowOffscreen = false } = options;
+  function isNodeEligible(node, scanContext) {
     if (!node || node.nodeType !== Node.TEXT_NODE) return false;
     const parent = node.parentElement;
     if (!parent) return false;
@@ -272,17 +288,13 @@ export function createVisualPageTranslator({
     if (isEditable(parent)) return false;
     if (isInteractive(parent)) return false;
     if (typeof isUiElement === "function" && isUiElement(parent)) return false;
-    if (!isElementRenderable(parent)) return false;
-    if (!allowOffscreen && !isElementInViewport(parent)) return false;
-
     const text = normalizeText(node.textContent);
     if (!text || text.length < 2) return false;
     if (!SIGNIFICANT_CHAR_RE.test(text)) return false;
     if (typeof shouldSkipText === "function" && shouldSkipText(text)) {
       return false;
     }
-
-    return true;
+    return isElementRenderable(parent, scanContext);
   }
 
   function setParentPendingState(parent, isPending) {
@@ -314,9 +326,11 @@ export function createVisualPageTranslator({
     const root = document.body;
     if (!root) return [];
 
+    // 可见性与布局结果只在一次同步扫描内复用，后续滚动/DOM 变化仍重新读取。
+    const scanContext = { visibility: new Map(), rects: new Map() };
     const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
       acceptNode(node) {
-        return isNodeEligible(node, { allowOffscreen: true })
+        return isNodeEligible(node, scanContext)
           ? NodeFilter.FILTER_ACCEPT
           : NodeFilter.FILTER_REJECT;
       },
@@ -333,7 +347,7 @@ export function createVisualPageTranslator({
         translatedNodes.add(current);
       } else {
         const parent = current.parentElement;
-        const rect = parent?.getBoundingClientRect?.() || null;
+        const rect = parent ? getElementRect(parent, scanContext) : null;
         const item = {
           node: current,
           text,
@@ -342,7 +356,7 @@ export function createVisualPageTranslator({
           distance: computeOffscreenDistance(rect),
         };
 
-        if (isElementInViewport(parent)) {
+        if (rectIntersectsViewport(rect)) {
           visibleNodes.push(item);
           visibleChars += text.length;
         } else {
@@ -350,7 +364,10 @@ export function createVisualPageTranslator({
         }
       }
 
-      if (visibleNodes.length + offscreenNodes.length >= PAGE_TRANSLATE_MAX_SCAN_NODES) {
+      if (
+        visibleNodes.length + offscreenNodes.length >=
+        PAGE_TRANSLATE_MAX_SCAN_NODES
+      ) {
         break;
       }
       current = walker.nextNode();
@@ -376,13 +393,22 @@ export function createVisualPageTranslator({
     return `${context}\u0000${text}`;
   }
 
+  function isCurrentTask(task) {
+    return (
+      task.node.isConnected &&
+      task.node.parentElement === task.parent &&
+      normalizeText(task.node.textContent) === task.text
+    );
+  }
+
   async function processQueueBatch(tasks, generation, context) {
     const translations = new Array(tasks.length).fill("");
     const successFlags = new Array(tasks.length).fill(false);
     const unresolved = [];
+    const unresolvedByText = new Map();
 
     tasks.forEach((task, index) => {
-      if (!task?.node?.isConnected) return;
+      if (!isCurrentTask(task)) return;
       const cached = translationCache.get(
         getTranslationCacheKey(task.text, context),
       );
@@ -390,7 +416,14 @@ export function createVisualPageTranslator({
         translations[index] = cached;
         return;
       }
-      unresolved.push({ index, task });
+      const duplicate = unresolvedByText.get(task.text);
+      if (duplicate) {
+        duplicate.indexes.push(index);
+      } else {
+        const item = { indexes: [index], task };
+        unresolved.push(item);
+        unresolvedByText.set(task.text, item);
+      }
     });
 
     if (unresolved.length > 0) {
@@ -448,11 +481,10 @@ export function createVisualPageTranslator({
       unresolved.forEach((item, idx) => {
         const translated = resolvedBatchTranslations[idx] || "";
         if (!translated) return;
-        translations[item.index] = translated;
-        writeCache(
-          getTranslationCacheKey(item.task.text, context),
-          translated,
-        );
+        item.indexes.forEach((index) => {
+          translations[index] = translated;
+        });
+        writeCache(getTranslationCacheKey(item.task.text, context), translated);
       });
     }
 
@@ -462,10 +494,8 @@ export function createVisualPageTranslator({
 
     tasks.forEach((task, index) => {
       const translated = translations[index];
-      if (!translated || !task?.node?.isConnected) return;
+      if (!translated || !isCurrentTask(task)) return;
       if (THINK_TAG_RE.test(translated)) return;
-      const currentText = normalizeText(task.node.textContent);
-      if (!currentText || currentText !== task.text) return;
       const replaced = wrapTextNode(task.node, task.text, translated);
       if (replaced) successFlags[index] = true;
     });
@@ -483,6 +513,9 @@ export function createVisualPageTranslator({
 
     const wrap = document.createElement("span");
     wrap.className = PAGE_TRANSLATE_WRAP_CLASS;
+    if (parent.closest?.(CONTROL_TEXT_SELECTOR)) {
+      wrap.classList.add(PAGE_TRANSLATE_CONTROL_TEXT_CLASS);
+    }
     const origSpan = document.createElement("span");
     origSpan.className = PAGE_TRANSLATE_ORIG_CLASS;
     origSpan.textContent = rawOriginal;
@@ -555,7 +588,7 @@ export function createVisualPageTranslator({
             if (successFlags[index]) {
               translatedNodes.add(task.node);
               failedNodeRetryAt.delete(task.node);
-            } else if (task?.node?.isConnected) {
+            } else if (isCurrentTask(task)) {
               failedNodeRetryAt.set(
                 task.node,
                 Date.now() + PAGE_TRANSLATE_RETRY_DELAY_MS,
@@ -572,7 +605,7 @@ export function createVisualPageTranslator({
           tasks.forEach((task) => {
             setParentPendingState(task.parent, false);
             pendingNodes.delete(task.node);
-            if (!stale && task?.node?.isConnected) {
+            if (!stale && isCurrentTask(task)) {
               failedNodeRetryAt.set(
                 task.node,
                 Date.now() +
@@ -584,7 +617,6 @@ export function createVisualPageTranslator({
           });
           if (stale) return;
           if (rateLimited) {
-            queue.length = 0;
             if (
               !hasShownRateLimitMessage &&
               typeof onStatusMessage === "function"
@@ -616,7 +648,9 @@ export function createVisualPageTranslator({
       applyDisplayModeClass(displayMode);
       ensureMutationObserver();
       if (typeof onStatusMessage === "function") {
-        onStatusMessage("已开始页面翻译：优先当前可视区域，并自动继续凑满每批字符数。");
+        onStatusMessage(
+          "已开始页面翻译：优先当前可视区域，并自动继续凑满每批字符数。",
+        );
       }
     } else if (typeof onStatusMessage === "function") {
       onStatusMessage("继续页面翻译，并自动向后收集页面内容。");
@@ -683,10 +717,7 @@ export function createVisualPageTranslator({
     );
 
     if (
-      Object.prototype.hasOwnProperty.call(
-        nextOptions,
-        "translationContext",
-      )
+      Object.prototype.hasOwnProperty.call(nextOptions, "translationContext")
     ) {
       const nextTranslationContext = String(
         nextOptions.translationContext || "",

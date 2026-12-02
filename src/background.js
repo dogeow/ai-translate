@@ -20,9 +20,7 @@ import {
   triggerVisualPageTranslate,
 } from "./shared/utils/messaging.js";
 import { migrateSettingsIfNeeded } from "./shared/settings.js";
-import {
-  toggleAlwaysTranslateOrigin,
-} from "./shared/always-translate-origins.js";
+import { normalizeOrigin, toggleAlwaysTranslateOrigin } from "./shared/always-translate-origins.js";
 import {
   translateWithProvider,
 } from "./background/translationService.js";
@@ -161,15 +159,19 @@ async function handleSettingShortcut(command, tabId) {
   return result;
 }
 
-async function handleToggleTranslateSite(tabId) {
-  let origin = "";
+async function readTabOrigin(tabId) {
   try {
     const tab = await chrome.tabs.get(tabId);
-    const url = new URL(tab.url || "");
-    if (/^https?:$/.test(url.protocol)) {
-      origin = `${url.protocol}//${url.host}`;
-    }
-  } catch (_) {}
+    return normalizeOrigin(tab?.url);
+  } catch (_) {
+    return "";
+  }
+}
+
+async function handleToggleTranslateSite(tabId, clickedUrl) {
+  const origin = clickedUrl === undefined
+    ? await readTabOrigin(tabId)
+    : normalizeOrigin(clickedUrl);
   if (!origin) {
     await sendTabMessageSafe(tabId, {
       action: "showShortcutHint",
@@ -178,7 +180,14 @@ async function handleToggleTranslateSite(tabId) {
     return;
   }
   const result = await toggleAlwaysTranslateOrigin(origin);
-  if (!result.ok) return;
+  if ((await readTabOrigin(tabId)) !== origin) return;
+  if (!result.ok) {
+    await sendTabMessageSafe(tabId, {
+      action: "showShortcutHint",
+      message: "网站自动翻译设置保存失败，请重试。",
+    });
+    return;
+  }
   if (result.enabled) {
     await sendTabMessageSafe(tabId, {
       action: "showShortcutHint",
@@ -281,7 +290,7 @@ chrome.contextMenus.onClicked.addListener(async (info, clickedTab) => {
   }
 
   if (info.menuItemId === MENU_TOGGLE_SITE) {
-    if (clickedTab?.id) await handleToggleTranslateSite(clickedTab.id);
+    if (clickedTab?.id) await handleToggleTranslateSite(clickedTab.id, clickedTab.url);
     return;
   }
 
@@ -405,6 +414,12 @@ const WORD_LEARNING_ACTIONS = new Set([
 ]);
 
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
+  if (msg?.action === "toggleAlwaysTranslateOrigin") {
+    // 弹窗、侧栏和右键菜单共用后台的写入队列。
+    toggleAlwaysTranslateOrigin(msg.origin)
+      .then(sendResponse, () => sendResponse({ ok: false }));
+    return true;
+  }
   if (msg && UI_REWRITE_ACTIONS.has(msg.action)) {
     handleUiRewriteMessage(msg, sender)
       .then((res) => sendResponse(res || { ok: false, error: "unknown_action" }))

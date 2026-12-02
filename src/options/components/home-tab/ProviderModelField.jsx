@@ -76,7 +76,6 @@ export function ProviderModelField({
             onToggle={() => setModelDropdownOpen((value) => !value)}
             onSelect={(name) => {
               updateSettings({ githubModel: name }, "now");
-              void persistSettings(settingsRef.current);
               setModelDropdownOpen(false);
             }}
             dropdownRef={modelDropdownRef}
@@ -136,7 +135,6 @@ export function ProviderModelField({
                 },
                 "now",
               );
-              void persistSettings(settingsRef.current);
               setModelDropdownOpen(false);
             }}
             dropdownRef={modelDropdownRef}
@@ -148,7 +146,6 @@ export function ProviderModelField({
           value={settings.chatgptReasoningEffort || ""}
           onChange={(effort) => {
             updateSettings({ chatgptReasoningEffort: effort }, "now");
-            void persistSettings(settingsRef.current);
           }}
         />
       </>
@@ -182,7 +179,6 @@ export function ProviderModelField({
         onToggle={() => setModelDropdownOpen((value) => !value)}
         onSelect={(name) => {
           updateSettings({ ollamaModel: name }, "now");
-          void persistSettings(settingsRef.current);
           setModelDropdownOpen(false);
         }}
         dropdownRef={modelDropdownRef}

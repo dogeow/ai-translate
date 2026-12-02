@@ -19,9 +19,13 @@ async function createHarness() {
   const writes = [];
   const activated = new Set();
   const updated = new Set();
+  const storageListeners = new Set();
   const listenerApi = (listeners) => ({ addListener: (fn) => listeners.add(fn), removeListener: (fn) => listeners.delete(fn) });
   globalThis.chrome = {
-    runtime: { lastError: undefined },
+    runtime: {
+      lastError: undefined,
+      sendMessage: (message, callback) => writes.push({ message, callback }),
+    },
     tabs: {
       query: (_query, callback) => callback([{ ...tab }]),
       sendMessage: (tabId, message, callback) => messages.push({ tabId, message, callback }),
@@ -29,9 +33,9 @@ async function createHarness() {
       onUpdated: listenerApi(updated),
     },
     storage: {
+      onChanged: listenerApi(storageListeners),
       sync: {
         get: (_keys, callback) => callback({ [ALWAYS_TRANSLATE_ORIGINS_KEY]: [] }),
-        set: (updates, callback) => writes.push({ updates, callback }),
       },
     },
   };
@@ -63,7 +67,21 @@ async function createHarness() {
       await flush();
     },
     async invoke(callback) { await act(async () => { callback(latest); }); await flush(); },
-    async completeWrite() { assert.ok(writes.length); await act(async () => { writes.shift().callback(); }); await flush(); },
+    async completeWrite(result = { ok: true, enabled: true }) {
+      assert.deepEqual(writes[0]?.message, {
+        action: "toggleAlwaysTranslateOrigin",
+        origin: "https://alpha.example",
+      });
+      await act(async () => { writes.shift().callback(result); });
+      await flush();
+    },
+    async updateSiteOrigins(origins) {
+      await act(async () => {
+        for (const listener of storageListeners) {
+          listener({ [ALWAYS_TRANSLATE_ORIGINS_KEY]: { newValue: origins } }, "sync");
+        }
+      });
+    },
     async cleanup() {
       await act(async () => { root.unmount(); });
       dom.window.close();
@@ -187,4 +205,30 @@ test("an active-tab query change before the activation event does not send a com
     assert.equal(h.state.isToggling, false);
     assert.equal(h.state.activeOrigin, "https://beta.example");
   } finally { await h.cleanup(); }
+});
+
+test("the open panel follows website settings written by the menu", async () => {
+  const h = await createHarness();
+  try {
+    await h.updateSiteOrigins(["https://alpha.example"]);
+    assert.equal(h.state.siteAutoTranslateEnabled, true);
+    await h.updateSiteOrigins(undefined);
+    assert.equal(h.state.siteAutoTranslateEnabled, false);
+  } finally {
+    await h.cleanup();
+  }
+});
+
+test("a rejected website setting leaves the switch and page translation untouched", async () => {
+  const h = await createHarness();
+  try {
+    await h.invoke((state) => { void state.toggleSiteAutoTranslate(); });
+    await h.completeWrite({ ok: false });
+    assert.equal(h.state.siteAutoTranslateEnabled, false);
+    assert.equal(h.state.isTogglingSiteAutoTranslate, false);
+    assert.match(h.state.status, /操作失败/);
+    assert.equal(h.messages.some(({ message }) => message.action === "startVisualPageTranslate"), false);
+  } finally {
+    await h.cleanup();
+  }
 });

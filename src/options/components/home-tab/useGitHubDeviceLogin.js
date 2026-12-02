@@ -50,8 +50,8 @@ export function useGitHubDeviceLogin({
         ...settingsRef.current,
         githubDeviceToken: accessToken,
       };
-      updateSettings({ githubDeviceToken: accessToken }, "now");
-      await persistSettings(nextSettings, { force: true });
+      updateSettings({ githubDeviceToken: accessToken });
+      await persistSettings(nextSettings, { forceKeys: ["githubDeviceToken"] });
       setDeviceLoginStatus("设备登录成功，令牌已保存。");
       await updateConnectionStatus(
         {
@@ -76,8 +76,11 @@ export function useGitHubDeviceLogin({
       ...settingsRef.current,
       githubDeviceToken: "",
     };
-    updateSettings({ githubDeviceToken: "" }, "now");
-    await persistSettings(nextSettings, { force: true, silent: true });
+    updateSettings({ githubDeviceToken: "" });
+    await persistSettings(nextSettings, {
+      forceKeys: ["githubDeviceToken"],
+      silent: true,
+    });
     setDeviceLoginStatus("已清除设备登录令牌。");
   }
 

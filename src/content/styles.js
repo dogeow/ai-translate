@@ -832,6 +832,11 @@ export function injectStyles() {
 .ollama-pt-wrap {
     display: inline;
 }
+/* 译文节点不截获鼠标，让点击仍交给网页原有控件处理。 */
+.ollama-pt-control-text,
+.ollama-pt-control-text * {
+    pointer-events: none !important;
+}
 .ollama-pt-orig,
 .ollama-pt-trans {
     display: inline;

@@ -8,6 +8,15 @@
  */
 import { ALWAYS_TRANSLATE_ORIGINS_KEY } from "./constants.js";
 
+// Serialize read/modify/write operations within this extension context.
+let mutationQueue = Promise.resolve();
+
+function enqueueOriginMutation(mutate) {
+  const result = mutationQueue.then(mutate);
+  mutationQueue = result.catch(() => {});
+  return result;
+}
+
 export function normalizeOrigin(input) {
   const raw = String(input || "").trim();
   if (!raw) return "";
@@ -25,14 +34,19 @@ function readOriginsFromStorage() {
     try {
       chrome.storage.sync.get([ALWAYS_TRANSLATE_ORIGINS_KEY], (result) => {
         if (chrome.runtime?.lastError) {
-          resolve([]);
+          resolve({ ok: false, origins: [] });
           return;
         }
         const value = result?.[ALWAYS_TRANSLATE_ORIGINS_KEY];
-        resolve(Array.isArray(value) ? value : []);
+        resolve({
+          ok: true,
+          origins: Array.isArray(value)
+            ? value.filter((item) => typeof item === "string" && item)
+            : [],
+        });
       });
     } catch (_) {
-      resolve([]);
+      resolve({ ok: false, origins: [] });
     }
   });
 }
@@ -43,19 +57,18 @@ function writeOriginsToStorage(origins) {
       chrome.storage.sync.set(
         { [ALWAYS_TRANSLATE_ORIGINS_KEY]: origins },
         () => {
-          void chrome.runtime?.lastError;
-          resolve();
+          resolve(!chrome.runtime?.lastError);
         },
       );
     } catch (_) {
-      resolve();
+      resolve(false);
     }
   });
 }
 
 export async function getAlwaysTranslateOrigins() {
-  const list = await readOriginsFromStorage();
-  return list.filter((item) => typeof item === "string" && item);
+  const { origins } = await readOriginsFromStorage();
+  return origins;
 }
 
 export async function isAlwaysTranslateOrigin(origin) {
@@ -68,29 +81,41 @@ export async function isAlwaysTranslateOrigin(origin) {
 export async function addAlwaysTranslateOrigin(origin) {
   const normalized = normalizeOrigin(origin);
   if (!normalized) return false;
-  const list = await getAlwaysTranslateOrigins();
-  if (list.includes(normalized)) return true;
-  await writeOriginsToStorage([...list, normalized]);
-  return true;
+  return enqueueOriginMutation(async () => {
+    const { ok, origins: list } = await readOriginsFromStorage();
+    if (!ok) return false;
+    if (list.includes(normalized)) return true;
+    return writeOriginsToStorage([...list, normalized]);
+  });
 }
 
 export async function removeAlwaysTranslateOrigin(origin) {
   const normalized = normalizeOrigin(origin);
   if (!normalized) return false;
-  const list = await getAlwaysTranslateOrigins();
-  if (!list.includes(normalized)) return true;
-  await writeOriginsToStorage(list.filter((item) => item !== normalized));
-  return true;
+  return enqueueOriginMutation(async () => {
+    const { ok, origins: list } = await readOriginsFromStorage();
+    if (!ok) return false;
+    if (!list.includes(normalized)) return true;
+    return writeOriginsToStorage(list.filter((item) => item !== normalized));
+  });
 }
 
 export async function toggleAlwaysTranslateOrigin(origin) {
   const normalized = normalizeOrigin(origin);
   if (!normalized) return { ok: false, enabled: false };
-  const list = await getAlwaysTranslateOrigins();
-  if (list.includes(normalized)) {
-    await writeOriginsToStorage(list.filter((item) => item !== normalized));
-    return { ok: true, enabled: false, origin: normalized };
-  }
-  await writeOriginsToStorage([...list, normalized]);
-  return { ok: true, enabled: true, origin: normalized };
+  return enqueueOriginMutation(async () => {
+    const { ok, origins: list } = await readOriginsFromStorage();
+    if (!ok) return { ok: false, enabled: false, origin: normalized };
+    const wasEnabled = list.includes(normalized);
+    const written = await writeOriginsToStorage(
+      wasEnabled
+        ? list.filter((item) => item !== normalized)
+        : [...list, normalized],
+    );
+    return {
+      ok: written,
+      enabled: written ? !wasEnabled : wasEnabled,
+      origin: normalized,
+    };
+  });
 }

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useTemporaryMessage } from "../../shared/hooks/useTemporaryMessage.js";
 import { detectChromeAiRuntimeAvailability } from "../../shared/chrome-ai-verification.js";
+import { ALWAYS_TRANSLATE_ORIGINS_KEY } from "../../shared/constants.js";
 import {
   getDefaultMiniMaxApiUrlByRegion,
   getMiniMaxRegionFromProvider,
@@ -338,6 +339,19 @@ function sendPageTranslateMessage(tabId, message) {
   });
 }
 
+function requestSiteAutoTranslateToggle(origin) {
+  return new Promise((resolve) => {
+    try {
+      chrome.runtime.sendMessage(
+        { action: "toggleAlwaysTranslateOrigin", origin },
+        (response) => resolve(chrome.runtime.lastError ? null : response),
+      );
+    } catch (_) {
+      resolve(null);
+    }
+  });
+}
+
 /**
  * 管理页面翻译功能的 Hook
  */
@@ -418,10 +432,23 @@ export function usePageTranslate(appEnabled) {
       }
     }
 
+    function handleSiteSettingsChanged(changes, areaName) {
+      const change = changes[ALWAYS_TRANSLATE_ORIGINS_KEY];
+      if (areaName !== "sync" || !change) return;
+      siteRevisionRef.current += 1;
+      const context = contextRef.current;
+      const origin = context?.info?.origin;
+      if (!origin) return;
+      context.siteEnabled =
+        Array.isArray(change.newValue) && change.newValue.includes(origin);
+      setSiteEnabled(context.siteEnabled);
+    }
+
     refreshRef.current = refreshActiveTabState;
     void refreshActiveTabState();
     chrome.tabs.onActivated?.addListener(handleTabActivated);
     chrome.tabs.onUpdated?.addListener(handleTabUpdated);
+    chrome.storage.onChanged?.addListener(handleSiteSettingsChanged);
 
     return () => {
       cancelled = true;
@@ -429,6 +456,7 @@ export function usePageTranslate(appEnabled) {
       refreshRef.current = null;
       chrome.tabs.onActivated?.removeListener(handleTabActivated);
       chrome.tabs.onUpdated?.removeListener(handleTabUpdated);
+      chrome.storage.onChanged?.removeListener(handleSiteSettingsChanged);
     };
   }, [applyPageState, clearStatus, isCurrent]);
 
@@ -531,21 +559,21 @@ export function usePageTranslate(appEnabled) {
     }
     const origin = context.info.origin;
     pendingRef.current.site = true;
-    siteRevisionRef.current += 1;
+    const siteRevision = ++siteRevisionRef.current;
     setIsTogglingSiteAutoTranslate(true);
     try {
-      if (!await resolveTarget(context)) return;
-      const { toggleAlwaysTranslateOrigin } = await import(
-        "../../shared/always-translate-origins.js"
-      );
+      if (!(await resolveTarget(context)) || !isCurrent(context)) return;
+      const result = await requestSiteAutoTranslateToggle(origin);
       if (!isCurrent(context)) return;
-      const result = await toggleAlwaysTranslateOrigin(origin);
-      if (!isCurrent(context)) return;
-      if (!result.ok) {
+      if (!result?.ok) {
         showStatus("操作失败，请重试。");
         return;
       }
-      setSiteEnabled(result.enabled);
+      if (siteRevision === siteRevisionRef.current) {
+        setSiteEnabled(result.enabled);
+      } else if (context.siteEnabled !== result.enabled) {
+        return;
+      }
       if (result.enabled) {
         showStatus(`已加入自动翻译：${origin}`);
         // 同时立即翻译当前页

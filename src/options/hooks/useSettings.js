@@ -4,7 +4,7 @@ import {
   getInitialSettings,
   getSettingsSnapshot,
   getStoredSettingsShape,
-} from "../lib/utils.js";
+} from "../lib/settings-utils.js";
 import { storageSyncGet, storageSyncSet } from "../lib/chrome.js";
 import { migrateSettingsIfNeeded } from "../../shared/settings.js";
 
@@ -18,12 +18,9 @@ export function useSettings() {
   const { status: autoSaveStatus, showStatus: showAutoSaveStatus } =
     useTransientStatus();
   const settingsRef = useRef(settings);
-  const lastSavedSettingsRef = useRef("");
+  const lastSavedSettingsRef = useRef(null);
   const autoSaveTimerRef = useRef(null);
-
-  useEffect(() => {
-    settingsRef.current = settings;
-  }, [settings]);
+  const saveQueueRef = useRef(Promise.resolve());
 
   useEffect(() => {
     return () => {
@@ -33,25 +30,41 @@ export function useSettings() {
 
   const persistSettings = useCallback(
     async (nextSettings, options = {}) => {
-      const { force = false, silent = false } = options;
+      const { forceKeys = [], silent = false } = options;
+      // 失焦或即时保存已经包含最新设置，取消仍持有旧快照的防抖任务。
+      window.clearTimeout(autoSaveTimerRef.current);
       const snapshot = getSettingsSnapshot(nextSettings);
-      const serialized = JSON.stringify(snapshot);
-      if (!force && serialized === lastSavedSettingsRef.current) {
-        return snapshot;
-      }
-      await storageSyncSet(snapshot);
-      lastSavedSettingsRef.current = serialized;
-      if (!silent) showAutoSaveStatus("已自动保存");
-      return snapshot;
+      const save = saveQueueRef.current
+        .catch(() => {})
+        .then(async () => {
+          const previous = lastSavedSettingsRef.current;
+          // 只写本页改过的字段，避免覆盖设置页打开后从弹窗更改的值。
+          const updates = Object.fromEntries(
+            Object.entries(snapshot).filter(
+              ([key, value]) =>
+                !previous ||
+                forceKeys.includes(key) ||
+                JSON.stringify(previous[key]) !== JSON.stringify(value),
+            ),
+          );
+          if (Object.keys(updates).length === 0) return snapshot;
+          await storageSyncSet(updates);
+          lastSavedSettingsRef.current = snapshot;
+          if (!silent) showAutoSaveStatus("已自动保存");
+          return snapshot;
+        });
+      // 按编辑顺序完成写入，并让失败之后的新设置仍可正常保存。
+      saveQueueRef.current = save;
+      return save;
     },
     [showAutoSaveStatus],
   );
 
   const scheduleSettingsSave = useCallback(
-    (nextSettings, delay = 500) => {
+    (delay = 500) => {
       window.clearTimeout(autoSaveTimerRef.current);
       autoSaveTimerRef.current = window.setTimeout(() => {
-        void persistSettings(nextSettings).catch((error) => {
+        void persistSettings(settingsRef.current).catch((error) => {
           console.error("Auto save settings failed:", error);
           showAutoSaveStatus("自动保存失败", true);
         });
@@ -62,22 +75,22 @@ export function useSettings() {
 
   const updateSettings = useCallback(
     (partial, persistMode = "none", options = {}) => {
-      setSettings((previous) => {
-        const next =
-          typeof partial === "function"
-            ? partial(previous)
-            : { ...previous, ...partial };
-        settingsRef.current = next;
-        if (persistMode === "now") {
-          void persistSettings(next, options).catch((error) => {
-            console.error("Save settings failed:", error);
-            showAutoSaveStatus("自动保存失败", true);
-          });
-        } else if (persistMode === "debounced") {
-          scheduleSettingsSave(next, options.delay);
-        }
-        return next;
-      });
+      const previous = settingsRef.current;
+      const next =
+        typeof partial === "function"
+          ? partial(previous)
+          : { ...previous, ...partial };
+      // 在 React 批量渲染之前同步 ref，后续字段更新或失焦保存均读取最新值。
+      settingsRef.current = next;
+      setSettings(next);
+      if (persistMode === "now") {
+        void persistSettings(next, options).catch((error) => {
+          console.error("Save settings failed:", error);
+          showAutoSaveStatus("自动保存失败", true);
+        });
+      } else if (persistMode === "debounced") {
+        scheduleSettingsSave(options.delay);
+      }
     },
     [persistSettings, scheduleSettingsSave, showAutoSaveStatus],
   );
@@ -95,9 +108,7 @@ export function useSettings() {
     const nextSettings = getStoredSettingsShape(storedSettings);
     settingsRef.current = nextSettings;
     setSettings(nextSettings);
-    lastSavedSettingsRef.current = JSON.stringify(
-      getSettingsSnapshot(nextSettings),
-    );
+    lastSavedSettingsRef.current = getSettingsSnapshot(nextSettings);
     setIsSettingsLoaded(true);
     return nextSettings;
   }, []);
