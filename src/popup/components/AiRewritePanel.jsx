@@ -52,23 +52,36 @@ export function AiRewritePanel({
   const [prompt, setPrompt] = useState("");
   const [images, setImages] = useState([]);
   const [busy, setBusy] = useState(false);
+  const [isReadingImage, setIsReadingImage] = useState(false);
   const [status, setStatus] = useState("");
   const [statusTone, setStatusTone] = useState("neutral");
   const statusTimerRef = useRef(null);
+  const imageInputRef = useRef(null);
+  const operationRef = useRef(false);
+  const imageReadPendingRef = useRef(false);
+  const mountedRef = useRef(false);
   const currentPageRewrite = useCurrentPageRewrite();
   const correcting = currentPageRewrite.isActive;
+  const isWorking = busy || currentPageRewrite.isRestoring;
+  const modelReady = !modelsLoading && availableModels.length > 0;
 
-  useEffect(() => () => clearTimeout(statusTimerRef.current), []);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      window.clearTimeout(statusTimerRef.current);
+    };
+  }, []);
 
   // 进行中的提示（persist）保持显示，直到被结果替换
   function setMessage(text, tone = "neutral", { persist = false } = {}) {
-    clearTimeout(statusTimerRef.current);
+    window.clearTimeout(statusTimerRef.current);
     setStatus(text);
     setStatusTone(tone);
     if (text && !persist) {
       statusTimerRef.current = window.setTimeout(
         () => setStatus(""),
-        tone === "error" ? 4000 : 2200,
+        tone === "error" ? 4000 : 2800,
       );
     }
   }
@@ -88,9 +101,31 @@ export function AiRewritePanel({
   }
 
   async function addImageFromFile(file) {
-    if (!file?.type?.startsWith("image/")) return;
-    const dataUrl = await readFileAsDataUrl(file);
-    addImageFromDataUrl(dataUrl);
+    if (
+      isWorking ||
+      operationRef.current ||
+      imageReadPendingRef.current ||
+      !file?.type?.startsWith("image/")
+    ) {
+      return;
+    }
+    imageReadPendingRef.current = true;
+    setIsReadingImage(true);
+    try {
+      const dataUrl = await readFileAsDataUrl(file);
+      if (
+        mountedRef.current &&
+        !operationRef.current &&
+        !addImageFromDataUrl(dataUrl)
+      ) {
+        setMessage("无法读取这张图片，请选择其他截图", "error");
+      }
+    } catch (error) {
+      if (mountedRef.current) setMessage(error.message || "图片读取失败", "error");
+    } finally {
+      imageReadPendingRef.current = false;
+      if (mountedRef.current) setIsReadingImage(false);
+    }
   }
 
   function removeImage(id) {
@@ -115,6 +150,18 @@ export function AiRewritePanel({
   }
 
   async function submit() {
+    if (
+      operationRef.current ||
+      imageReadPendingRef.current ||
+      isWorking ||
+      currentPageRewrite.isLoading
+    ) {
+      return;
+    }
+    if (!modelReady) {
+      setMessage("请先添加可用的改造模型", "error");
+      return;
+    }
     const text = prompt.trim();
     if (!text) {
       setMessage("请输入改造需求", "error");
@@ -126,44 +173,73 @@ export function AiRewritePanel({
       return;
     }
     setBusy(true);
+    operationRef.current = true;
     setMessage(
       correcting ? "正在对照当前效果修正…" : "AI 生成中…",
       "neutral",
       { persist: true },
     );
-    chrome.runtime.sendMessage(
-      {
-        action: "generateUiRewrite",
-        tabId: tab.id,
-        url: tab.url,
-        title: tab.title || "",
-        prompt: text,
-        images: images.map((image) => image.dataUrl),
-      },
-      (response) => {
-        setBusy(false);
-        if (chrome.runtime.lastError) {
-          setMessage(chrome.runtime.lastError.message, "error");
-          return;
-        }
-        if (response?.ok) {
-          currentPageRewrite.markApplied(response.rule, response.version);
-          setMessage(
-            correcting ? "已按你的说明修正" : "已应用到当前页",
-            "success",
-          );
-          setPrompt("");
-          setImages([]);
-        } else {
-          setMessage(response?.error || "生成失败", "error");
-        }
-      },
-    );
+    try {
+      chrome.runtime.sendMessage(
+        {
+          action: "generateUiRewrite",
+          tabId: tab.id,
+          url: tab.url,
+          title: tab.title || "",
+          prompt: text,
+          images: images.map((image) => image.dataUrl),
+        },
+        (response) => {
+          const lastError = chrome.runtime.lastError;
+          operationRef.current = false;
+          if (!mountedRef.current) return;
+          setBusy(false);
+          if (lastError) {
+            setMessage(lastError.message, "error");
+            return;
+          }
+          if (response?.ok) {
+            const appliedToCurrentPage = currentPageRewrite.markApplied(
+              response.rule,
+              response.version,
+              tab,
+            );
+            setMessage(
+              appliedToCurrentPage
+                ? correcting
+                  ? "已按你的说明修正"
+                  : "已应用到当前页"
+                : "已应用到发起改造的网页",
+              "success",
+            );
+            setPrompt("");
+            setImages([]);
+          } else {
+            setMessage(response?.error || "生成失败", "error");
+          }
+        },
+      );
+    } catch (error) {
+      operationRef.current = false;
+      setBusy(false);
+      setMessage(error.message || "生成失败，请重试", "error");
+    }
   }
 
   async function restoreOriginal() {
+    if (
+      operationRef.current ||
+      imageReadPendingRef.current ||
+      isWorking ||
+      currentPageRewrite.isLoading
+    ) {
+      return;
+    }
+    operationRef.current = true;
     setMessage("正在恢复原版…", "neutral", { persist: true });
     const restored = await currentPageRewrite.restoreOriginal();
+    operationRef.current = false;
+    if (!mountedRef.current) return;
     setMessage(
       restored ? "已恢复当前网页原版" : "恢复失败，请重试",
       restored ? "success" : "error",
@@ -211,7 +287,8 @@ export function AiRewritePanel({
             if (
               event.key === "Enter" &&
               (event.metaKey || event.ctrlKey) &&
-              !busy
+              !event.nativeEvent.isComposing &&
+              !isWorking
             ) {
               event.preventDefault();
               void submit();
@@ -219,7 +296,7 @@ export function AiRewritePanel({
           }}
           onDragOver={(event) => event.preventDefault()}
           onDrop={handleDrop}
-          disabled={busy}
+          disabled={isWorking}
         />
         <p className="popup-rewrite__hint">
           {correcting
@@ -234,7 +311,7 @@ export function AiRewritePanel({
                 type="button"
                 className="popup-rewrite-thumb__remove"
                 onClick={() => removeImage(image.id)}
-                disabled={busy}
+                disabled={isWorking || isReadingImage}
                 aria-label="移除截图"
               >
                 ×
@@ -242,20 +319,28 @@ export function AiRewritePanel({
             </span>
           ))}
           {images.length < MAX_REWRITE_USER_IMAGES ? (
-            <label className="popup-rewrite-add-image">
-              添加截图
+            <>
+              <button
+                type="button"
+                className="popup-rewrite-add-image"
+                disabled={isWorking || isReadingImage}
+                onClick={() => imageInputRef.current?.click()}
+              >
+                添加截图
+              </button>
               <input
+                ref={imageInputRef}
                 type="file"
                 accept="image/*"
                 hidden
-                disabled={busy}
+                disabled={isWorking || isReadingImage}
                 onChange={(event) => {
                   const file = event.target.files?.[0];
                   event.target.value = "";
                   if (file) void addImageFromFile(file);
                 }}
               />
-            </label>
+            </>
           ) : null}
         </div>
         <div className="popup-rewrite-presets" aria-label="常用改造模板">
@@ -265,7 +350,7 @@ export function AiRewritePanel({
               type="button"
               className="popup-rewrite-preset"
               onClick={() => setPrompt(preset.prompt)}
-              disabled={busy}
+              disabled={isWorking}
               title={preset.prompt}
             >
               {preset.label}
@@ -278,7 +363,9 @@ export function AiRewritePanel({
               type="button"
               className="btn btn-secondary popup-rewrite__restore"
               onClick={restoreOriginal}
-              disabled={busy || currentPageRewrite.isRestoring}
+              disabled={
+                isWorking || isReadingImage || currentPageRewrite.isLoading
+              }
               title={
                 currentPageRewrite.activeVersionLabel
                   ? `当前应用：${currentPageRewrite.activeVersionLabel}`
@@ -292,15 +379,26 @@ export function AiRewritePanel({
             type="button"
             className="btn btn-primary popup-rewrite__btn"
             onClick={submit}
-            disabled={busy}
+            disabled={
+              isWorking ||
+              isReadingImage ||
+              !modelReady ||
+              currentPageRewrite.isLoading ||
+              !currentPageRewrite.isSupportedPage ||
+              !prompt.trim()
+            }
+            aria-busy={busy || isReadingImage}
+            title="输入需求后，按 ⌘ / Ctrl + Enter 也可提交"
           >
-            {busy
-              ? correcting
-                ? "修正中…"
-                : "生成中…"
-              : correcting
-                ? "继续修正当前效果"
-                : "AI 改造当前页"}
+            {isReadingImage
+              ? "正在读取截图…"
+              : busy
+                ? correcting
+                  ? "修正中…"
+                  : "生成中…"
+                : correcting
+                  ? "继续修正当前效果"
+                  : "AI 改造当前页"}
           </button>
         </div>
       </div>

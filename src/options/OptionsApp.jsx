@@ -121,6 +121,8 @@ export function OptionsApp() {
         </main>
         <p
           className={`status ${autoSaveStatus.isError ? "status--error" : ""}`.trim()}
+          role={autoSaveStatus.isError ? "alert" : "status"}
+          aria-live={autoSaveStatus.isError ? "assertive" : "polite"}
         >
           {autoSaveStatus.text}
         </p>

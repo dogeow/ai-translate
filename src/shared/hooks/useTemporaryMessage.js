@@ -1,9 +1,9 @@
-import { useCallback, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 /**
  * 管理临时状态消息的通用 Hook
  * 用于显示操作反馈、通知等临时消息
- * 
+ *
  * @param {number} defaultDuration - 默认显示时长（毫秒）
  * @returns {Object} - 包含消息状态和显示函数
  */
@@ -11,6 +11,16 @@ export function useTemporaryMessage(defaultDuration = 2800) {
   const [message, setMessage] = useState("");
   const [isError, setIsError] = useState(false);
   const timerRef = useRef(null);
+
+  useEffect(
+    () => () => {
+      if (timerRef.current !== null) {
+        clearTimeout(timerRef.current);
+        timerRef.current = null;
+      }
+    },
+    [],
+  );
 
   /**
    * 显示临时消息
@@ -21,16 +31,15 @@ export function useTemporaryMessage(defaultDuration = 2800) {
    */
   const showMessage = useCallback(
     (text, options = {}) => {
-      const {
-        isError: errorFlag = false,
-        duration = defaultDuration,
-      } = options;
+      const { isError: errorFlag = false, duration = defaultDuration } =
+        options;
 
       setMessage(text);
       setIsError(errorFlag);
 
-      if (timerRef.current) {
+      if (timerRef.current !== null) {
         clearTimeout(timerRef.current);
+        timerRef.current = null;
       }
 
       if (duration > 0) {
@@ -48,7 +57,7 @@ export function useTemporaryMessage(defaultDuration = 2800) {
    * 立即清除消息
    */
   const clearMessage = useCallback(() => {
-    if (timerRef.current) {
+    if (timerRef.current !== null) {
       clearTimeout(timerRef.current);
       timerRef.current = null;
     }

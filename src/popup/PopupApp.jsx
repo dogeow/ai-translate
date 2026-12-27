@@ -303,6 +303,7 @@ export function PopupApp({ surface = "popup" }) {
         <QuickActionsPanel
           appEnabled={popupSettings.appEnabled}
           isTogglingPageTranslate={pageTranslate.isToggling}
+          pageLoading={pageTranslate.isLoading}
           isChangingPageDisplayMode={pageTranslate.isChangingDisplayMode}
           isTogglingSiteAutoTranslate={pageTranslate.isTogglingSiteAutoTranslate}
           isPageTranslateActive={pageTranslate.isPageTranslateActive}
@@ -310,6 +311,7 @@ export function PopupApp({ surface = "popup" }) {
           pageTranslateStatus={pageTranslate.status}
           articleNarrationState={articleNarration.state}
           isChangingArticleNarration={articleNarration.isChanging}
+          articleNarrationLoading={articleNarration.isLoading}
           articleNarrationStatus={articleNarration.statusMessage}
           onToggleArticleNarration={articleNarration.toggle}
           onStopArticleNarration={articleNarration.stop}

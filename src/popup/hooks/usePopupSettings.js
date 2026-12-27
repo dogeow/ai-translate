@@ -75,6 +75,10 @@ export function usePopupSettings() {
     () => getPopupSettingsState().learningModeEnabled,
   );
   const [isSaving, setIsSaving] = useState(false);
+  const mountedRef = useRef(false);
+  const reloadIdRef = useRef(0);
+  const pendingSavesRef = useRef(0);
+  const failedSavesRef = useRef(false);
   const {
     message: saveStatusText,
     isError: saveStatusIsError,
@@ -98,26 +102,45 @@ export function usePopupSettings() {
 
   const reloadPopupSettings = useCallback(
     async ({ detectChromeAi = true } = {}) => {
-      const { settings } = await migrateSettingsIfNeeded(
-        getAllSyncSettings,
-        setAllSyncSettings,
-      );
-      if (detectChromeAi) {
-        const chromeAiAvailability =
-          await detectChromeAiRuntimeAvailability(settings);
-        setChromeAiReady(
-          chromeAiAvailability.checked ? chromeAiAvailability.ready : null,
+      const requestId = ++reloadIdRef.current;
+      const isCurrent = () =>
+        mountedRef.current && requestId === reloadIdRef.current;
+      try {
+        const result = await migrateSettingsIfNeeded(
+          getAllSyncSettings,
+          setAllSyncSettings,
         );
+        if (!isCurrent()) return;
+        applyPopupSettingsState(result.settings);
+        setIsSettingsLoaded(true);
+        if (result.writeFailed) showError("设置迁移保存失败，请重试。");
+        if (detectChromeAi) {
+          setChromeAiReady(null);
+          const chromeAiAvailability =
+            await detectChromeAiRuntimeAvailability(result.settings);
+          if (!isCurrent()) return;
+          setChromeAiReady(
+            chromeAiAvailability.checked ? chromeAiAvailability.ready : null,
+          );
+        }
+      } catch (error) {
+        if (!isCurrent()) return;
+        console.error("Load popup settings failed:", error);
+        setIsSettingsLoaded(true);
+        showError("设置读取失败，请重新打开重试。");
       }
-      applyPopupSettingsState(settings);
-      setIsSettingsLoaded(true);
     },
-    [applyPopupSettingsState],
+    [applyPopupSettingsState, showError],
   );
 
   // 初始加载设置
   useEffect(() => {
+    mountedRef.current = true;
     void reloadPopupSettings();
+    return () => {
+      mountedRef.current = false;
+      reloadIdRef.current += 1;
+    };
   }, [reloadPopupSettings]);
 
   // 监听存储变化：合并短时间内的连续写入，只在必要时重新检测 Chrome AI
@@ -147,19 +170,36 @@ export function usePopupSettings() {
   }, [reloadPopupSettings]);
 
   // 同步设置到存储
-  const syncSettings = useCallback((updates) => {
-    setIsSaving(true);
-    chrome.storage.sync.set(updates, () => {
-      setIsSaving(false);
-      if (chrome.runtime.lastError) {
-        console.error("Save popup settings failed:", chrome.runtime.lastError);
-        showError("保存失败");
-        void reloadPopupSettings();
-        return;
+  const syncSettings = useCallback(
+    (updates) => {
+      reloadIdRef.current += 1;
+      if (pendingSavesRef.current === 0) failedSavesRef.current = false;
+      pendingSavesRef.current += 1;
+      setIsSaving(true);
+      function finish(error) {
+        pendingSavesRef.current -= 1;
+        if (!mountedRef.current) return;
+        setIsSaving(pendingSavesRef.current > 0);
+        if (error) {
+          failedSavesRef.current = true;
+          console.error("Save popup settings failed:", error);
+          showError("保存失败");
+        }
+        if (pendingSavesRef.current === 0) {
+          if (failedSavesRef.current) void reloadPopupSettings();
+          else showSuccess("已保存", 900);
+        }
       }
-      showSuccess("已保存", 900);
-    });
-  }, [reloadPopupSettings, showError, showSuccess]);
+      try {
+        chrome.storage.sync.set(updates, () =>
+          finish(chrome.runtime.lastError),
+        );
+      } catch (error) {
+        finish(error);
+      }
+    },
+    [reloadPopupSettings, showError, showSuccess],
+  );
 
   // 更新提供商
   const updateProvider = useCallback(
@@ -259,20 +299,19 @@ export function usePopupSettings() {
 
   // 切换应用开关
   const toggleAppEnabled = useCallback(() => {
-    setAppEnabled((prevEnabled) => {
-      const nextEnabled = !prevEnabled;
-      syncSettings({ appEnabled: nextEnabled });
-      return nextEnabled;
-    });
-  }, [syncSettings]);
+    const nextEnabled = !appEnabled;
+    setAppEnabled(nextEnabled);
+    syncSettings({ appEnabled: nextEnabled });
+  }, [appEnabled, syncSettings]);
 
   const toggleLearningModeEnabled = useCallback(() => {
-    setLearningModeEnabled((previous) => {
-      const next = !previous;
-      syncSettings({ learningModeEnabled: next });
-      return next;
-    });
-  }, [syncSettings]);
+    const next = !learningModeEnabled;
+    setLearningModeEnabled(next);
+    setSettings((previous) =>
+      normalizeAllSettings({ ...previous, learningModeEnabled: next }),
+    );
+    syncSettings({ learningModeEnabled: next });
+  }, [learningModeEnabled, syncSettings]);
 
   return {
     settings,
@@ -356,6 +395,7 @@ function requestSiteAutoTranslateToggle(origin) {
  * 管理页面翻译功能的 Hook
  */
 export function usePageTranslate(appEnabled) {
+  const [isLoading, setIsLoading] = useState(true);
   const [isToggling, setIsToggling] = useState(false);
   const [isChangingDisplayMode, setIsChangingDisplayMode] = useState(false);
   const [isTogglingSiteAutoTranslate, setIsTogglingSiteAutoTranslate] = useState(false);
@@ -390,6 +430,7 @@ export function usePageTranslate(appEnabled) {
       const context = { info: null };
       contextRef.current = context;
       pendingRef.current = { toggle: false, mode: false, site: false };
+      setIsLoading(true);
       setIsToggling(false);
       setIsChangingDisplayMode(false);
       setIsTogglingSiteAutoTranslate(false);
@@ -399,7 +440,11 @@ export function usePageTranslate(appEnabled) {
       clearStatus();
 
       const info = await getActiveTabInfo();
-      if (cancelled || context !== contextRef.current || !info) return;
+      if (cancelled || context !== contextRef.current) return;
+      if (!info) {
+        setIsLoading(false);
+        return;
+      }
       context.info = info;
       setActiveOrigin(info.origin);
       const pageRevision = pageRevisionRef.current;
@@ -411,6 +456,9 @@ export function usePageTranslate(appEnabled) {
             mode: "translation",
           });
           applyPageState(nextState);
+        })
+        .finally(() => {
+          if (isCurrent(context)) setIsLoading(false);
         });
 
       if (!info.origin) return;
@@ -474,7 +522,8 @@ export function usePageTranslate(appEnabled) {
 
   const togglePageTranslate = useCallback(async () => {
     if (pendingRef.current.toggle || pendingRef.current.mode) return;
-    if (!appEnabled) {
+    const shouldStop = pageStateRef.current.active;
+    if (!appEnabled && !shouldStop) {
       showStatus("应用已关闭，请先开启应用。");
       return;
     }
@@ -483,7 +532,6 @@ export function usePageTranslate(appEnabled) {
       showStatus("正在读取当前标签页，请稍后重试。");
       return;
     }
-    const shouldStop = pageStateRef.current.active;
     pendingRef.current.toggle = true;
     pageRevisionRef.current += 1;
     setIsToggling(true);
@@ -532,8 +580,8 @@ export function usePageTranslate(appEnabled) {
       const response = await sendPageTranslateMessage(info.tabId, { action: "setPageTranslateMode", mode });
       if (!isCurrent(context)) return;
       if (!response?.ok) {
-        applyPageState({ active: false, mode: pageStateRef.current.mode });
-        showStatus("当前页面的翻译状态已失效，请重新翻译。");
+        // Transport failures do not prove that a running translation was stopped.
+        showStatus("切换显示失败，请重试。");
         return;
       }
       const nextState = resolvePageTranslateState(response, { active: pageStateRef.current.active, mode });
@@ -590,6 +638,7 @@ export function usePageTranslate(appEnabled) {
   }, [appEnabled, isCurrent, resolveTarget, showStatus, togglePageTranslate]);
 
   return {
+    isLoading,
     isToggling,
     isChangingDisplayMode,
     isTogglingSiteAutoTranslate,

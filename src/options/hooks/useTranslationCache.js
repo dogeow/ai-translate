@@ -54,30 +54,41 @@ export function useTranslationCache() {
   const [error, setError] = useState("");
   const [copyStatus, setCopyStatus] = useState("");
   const copyStatusTimerRef = useRef(null);
+  const storageRevisionRef = useRef(0);
 
   const applyEntries = useCallback((rawEntries) => {
     setEntries(normalizeCacheList(rawEntries));
   }, []);
 
   const refreshEntries = useCallback(async () => {
+    const revision = ++storageRevisionRef.current;
     setError("");
+    setLoading(true);
     try {
       const raw = await storageLocalGetValue(TRANSLATION_CACHE_STORAGE_KEY, []);
+      if (revision !== storageRevisionRef.current) return;
       applyEntries(raw);
     } catch (err) {
+      if (revision !== storageRevisionRef.current) return;
       setError(err?.message || "读取缓存失败");
     } finally {
-      setLoading(false);
+      if (revision === storageRevisionRef.current) setLoading(false);
     }
   }, [applyEntries]);
 
   const clearEntries = useCallback(async () => {
+    const revision = ++storageRevisionRef.current;
     setError("");
+    setLoading(true);
     try {
       await storageLocalRemove(TRANSLATION_CACHE_STORAGE_KEY);
+      if (revision !== storageRevisionRef.current) return;
       applyEntries([]);
     } catch (err) {
+      if (revision !== storageRevisionRef.current) return;
       setError(err?.message || "清空缓存失败");
+    } finally {
+      if (revision === storageRevisionRef.current) setLoading(false);
     }
   }, [applyEntries]);
 
@@ -89,7 +100,9 @@ export function useTranslationCache() {
 
     try {
       await navigator.clipboard.writeText(
-        entries.map(formatCacheBlock).join("\n\n----------------------------------------\n\n"),
+        entries
+          .map(formatCacheBlock)
+          .join("\n\n----------------------------------------\n\n"),
       );
       setCopyStatus(`已复制 ${entries.length} 条`);
     } catch (_) {
@@ -99,13 +112,19 @@ export function useTranslationCache() {
 
   useEffect(() => {
     void refreshEntries();
+    return () => {
+      ++storageRevisionRef.current;
+    };
   }, [refreshEntries]);
 
   useEffect(() => {
     const listener = (changes, areaName) => {
       if (areaName !== "local") return;
       if (!(TRANSLATION_CACHE_STORAGE_KEY in changes)) return;
+      // 后台新增缓存、清空或新一次刷新后，忽略此前的读取回调。
+      ++storageRevisionRef.current;
       applyEntries(changes[TRANSLATION_CACHE_STORAGE_KEY]?.newValue || []);
+      setError("");
       setLoading(false);
     };
     return storageOnChanged(listener);

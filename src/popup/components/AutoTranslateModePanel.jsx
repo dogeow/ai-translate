@@ -28,7 +28,7 @@ export function AutoTranslateModePanel({
           ? "鼠标停在文字上，即可查看翻译。"
           : value === "selection"
             ? "双击翻译单词，三击翻译整段。"
-            : "选中文字后，使用翻译快捷键。"}
+            : "选中文字后按快捷键（默认 Alt + T）。"}
       </p>
     </Panel>
   );

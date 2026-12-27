@@ -198,30 +198,41 @@ export function useAiRequestLogs() {
   const [error, setError] = useState("");
   const [copyStatus, setCopyStatus] = useState("");
   const copyStatusTimerRef = useRef(null);
+  const storageRevisionRef = useRef(0);
 
   const applyLogs = useCallback((rawLogs) => {
     setLogs(normalizeLogList(rawLogs));
   }, []);
 
   const refreshLogs = useCallback(async () => {
+    const revision = ++storageRevisionRef.current;
     setError("");
+    setLoading(true);
     try {
       const raw = await storageLocalGetValue(AI_REQUEST_LOG_STORAGE_KEY, []);
+      if (revision !== storageRevisionRef.current) return;
       applyLogs(raw);
     } catch (err) {
+      if (revision !== storageRevisionRef.current) return;
       setError(err?.message || "读取日志失败");
     } finally {
-      setLoading(false);
+      if (revision === storageRevisionRef.current) setLoading(false);
     }
   }, [applyLogs]);
 
   const clearLogs = useCallback(async () => {
+    const revision = ++storageRevisionRef.current;
     setError("");
+    setLoading(true);
     try {
       await storageLocalRemove(AI_REQUEST_LOG_STORAGE_KEY);
+      if (revision !== storageRevisionRef.current) return;
       applyLogs([]);
     } catch (err) {
+      if (revision !== storageRevisionRef.current) return;
       setError(err?.message || "清空日志失败");
+    } finally {
+      if (revision === storageRevisionRef.current) setLoading(false);
     }
   }, [applyLogs]);
 
@@ -241,13 +252,19 @@ export function useAiRequestLogs() {
 
   useEffect(() => {
     void refreshLogs();
+    return () => {
+      ++storageRevisionRef.current;
+    };
   }, [refreshLogs]);
 
   useEffect(() => {
     const listener = (changes, areaName) => {
       if (areaName !== "local") return;
       if (!(AI_REQUEST_LOG_STORAGE_KEY in changes)) return;
+      // storage 事件比此前发起的读取更新，旧回调不能恢复已清空的记录。
+      ++storageRevisionRef.current;
       applyLogs(changes[AI_REQUEST_LOG_STORAGE_KEY]?.newValue || []);
+      setError("");
       setLoading(false);
     };
     return storageOnChanged(listener);

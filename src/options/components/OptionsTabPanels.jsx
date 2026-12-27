@@ -9,6 +9,7 @@ import { LearningTab } from "./LearningTab.jsx";
 import { UiRewriteTab } from "./UiRewriteTab.jsx";
 import { WordLearningTab } from "./WordLearningTab.jsx";
 import { AboutTab } from "./AboutTab.jsx";
+import { RetainedTabPanel } from "./RetainedTabPanel.js";
 import {
   OPTIONS_TAB_ORDER,
   getOptionsTabButtonId,
@@ -17,15 +18,15 @@ import {
 
 function OptionsTabPanel({ activeTab, tabId, children }) {
   return (
-    <div
+    <RetainedTabPanel
+      active={activeTab === tabId}
       className="options-tabs__panel"
       id={getOptionsTabPanelId(tabId)}
       role="tabpanel"
       aria-labelledby={getOptionsTabButtonId(tabId)}
-      hidden={activeTab !== tabId}
     >
       {children}
-    </div>
+    </RetainedTabPanel>
   );
 }
 
@@ -103,10 +104,7 @@ export function OptionsTabPanels({
     "translation-cache": <TranslationCacheTab />,
     logs: <AiLogsTab />,
     learning: (
-      <LearningTab
-        settings={settings}
-        updateSettings={updateSettings}
-      />
+      <LearningTab settings={settings} updateSettings={updateSettings} />
     ),
     "ui-rewrite": <UiRewriteTab />,
     "word-learning": <WordLearningTab />,

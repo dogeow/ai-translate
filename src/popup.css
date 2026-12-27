@@ -18,10 +18,10 @@
   --text-muted: #9aa0a6;
   --text-disabled: #80868b;
 
-  --accent: #8ab4f8;
-  --accent-strong: #8ab4f8;
-  --accent-soft: rgba(138, 180, 248, 0.2);
-  --accent-gradient: linear-gradient(180deg, #8ab4f8, #8ab4f8);
+  --accent: #a5b4fc;
+  --accent-strong: #a5b4fc;
+  --accent-soft: rgba(165, 180, 252, 0.14);
+  --accent-gradient: linear-gradient(180deg, #a5b4fc, #a5b4fc);
   --on-accent: #202124;
 
   --warning-bg: rgba(251, 188, 5, 0.14);
@@ -67,10 +67,10 @@
     --text-muted: #5f6368;
     --text-disabled: #80868b;
 
-    --accent: #1a73e8;
-    --accent-strong: #1a73e8;
-    --accent-soft: rgba(26, 115, 232, 0.14);
-    --accent-gradient: linear-gradient(180deg, #1a73e8, #1a73e8);
+    --accent: #4f46e5;
+    --accent-strong: #4f46e5;
+    --accent-soft: rgba(79, 70, 229, 0.09);
+    --accent-gradient: linear-gradient(180deg, #4f46e5, #4f46e5);
     --on-accent: #ffffff;
 
     --warning-bg: rgba(251, 188, 5, 0.16);
@@ -159,8 +159,8 @@ body.sidepanel-page .popup {
 .popup {
   display: flex;
   flex-direction: column;
-  gap: 12px;
-  padding: 16px;
+  gap: 8px;
+  padding: 14px;
   background: var(--bg-base);
 }
 
@@ -382,7 +382,7 @@ body.sidepanel-page .popup {
 /* ===== Panels ===== */
 .popup-panel {
   --panel-border: var(--border-subtle);
-  padding: 14px;
+  padding: 12px;
   border: 1px solid var(--panel-border);
   border-radius: var(--radius-md);
   background: var(--bg-surface);
@@ -428,6 +428,7 @@ body.sidepanel-page .popup {
 .popup-panel__header {
   display: flex;
   align-items: flex-start;
+  flex-direction: column;
   justify-content: space-between;
   gap: 8px;
   margin-bottom: 9px;
@@ -450,7 +451,7 @@ body.sidepanel-page .popup {
 .popup-status {
   flex: none;
   padding: 4px 8px;
-  border-radius: 999px;
+  border-radius: 6px;
   border: 1px solid var(--border-default);
   background: var(--bg-surface);
   color: var(--text-muted);
@@ -532,6 +533,15 @@ body.sidepanel-page .popup {
   font-size: 11px;
   line-height: 1.45;
   color: var(--text-secondary);
+  overflow-wrap: anywhere;
+}
+
+.popup-page-hint {
+  margin: 8px 0 2px;
+  color: var(--text-muted);
+  font-size: 11px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
 }
 
 .popup-page-display {
@@ -569,6 +579,7 @@ body.sidepanel-page .popup {
   font: inherit;
   font-size: 11px;
   line-height: 1;
+  min-height: 28px;
   cursor: pointer;
 }
 
@@ -657,6 +668,24 @@ body.sidepanel-page .popup {
 .popup-field--flush {
   margin-top: 0;
   margin-bottom: 8px;
+}
+
+.popup-panel--quick > .popup-field {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.popup-panel--quick > .popup-field .popup-field__label {
+  flex: none;
+  margin: 0;
+}
+
+.popup-panel--quick > .popup-field :is(select, button) {
+  min-width: 0;
+  flex: 1;
 }
 
 .popup-learning .popup-field--flush {
@@ -1018,11 +1047,13 @@ body.sidepanel-page .popup {
 }
 
 .popup-rewrite-add-image {
-  min-height: 26px;
+  min-height: 30px;
   padding: 4px 8px;
   border: 1px dashed var(--border-default);
   border-radius: 999px;
   color: var(--text-secondary);
+  background: var(--bg-base);
+  font: inherit;
   font-size: 10px;
   cursor: pointer;
 }
@@ -1030,6 +1061,11 @@ body.sidepanel-page .popup {
 .popup-rewrite-add-image:hover {
   border-color: var(--border-strong);
   color: var(--text-primary);
+}
+
+.popup-rewrite-add-image:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
 }
 
 .popup-rewrite-presets {
@@ -1278,7 +1314,7 @@ body.sidepanel-page .popup {
 }
 .popup-tabs button {
   min-width: 0;
-  min-height: 32px;
+  min-height: 36px;
   border: 0;
   border-radius: 8px;
   background: transparent;
@@ -1426,7 +1462,8 @@ body.sidepanel-page .popup {
 .popup-footer__status {
   color: var(--text-muted);
   font-size: 10px;
-  white-space: nowrap;
+  text-align: right;
+  overflow-wrap: anywhere;
 }
 .popup-footer__status--error {
   color: var(--error-text);
@@ -1457,6 +1494,15 @@ body.sidepanel-page .popup {
   }
   .popup-hero {
     gap: 6px;
+  }
+  .popup-article-narration {
+    flex-wrap: wrap;
+  }
+  .popup-article-narration__summary {
+    flex-wrap: wrap;
+  }
+  .popup-footer__links {
+    gap: 10px;
   }
 }
 

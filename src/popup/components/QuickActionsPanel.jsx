@@ -7,13 +7,15 @@ const PROVIDER_SELECT_ID = "popup-provider-select";
 export function QuickActionsPanel({
   appEnabled,
   isTogglingPageTranslate,
+  pageLoading = false,
   isChangingPageDisplayMode,
-  isTogglingSiteAutoTranslate,
+  isTogglingSiteAutoTranslate = false,
   isPageTranslateActive,
   pageDisplayMode,
   pageTranslateStatus,
   articleNarrationState,
   isChangingArticleNarration,
+  articleNarrationLoading = false,
   articleNarrationStatus,
   onToggleArticleNarration,
   onStopArticleNarration,
@@ -32,6 +34,19 @@ export function QuickActionsPanel({
   statusTone,
 }) {
   const narrationStatus = articleNarrationState?.status || "idle";
+  const pageSupported = Boolean(activeOrigin);
+  const canTranslate = !providersLoading && availableProviders.length > 0;
+  const pageHint = pageLoading
+    ? "正在读取当前页面…"
+    : !pageSupported
+      ? "打开普通网页后，即可翻译和朗读。"
+      : !canTranslate && !isPageTranslateActive
+        ? providersLoading
+          ? "正在读取翻译模型…"
+          : "先添加一个翻译模型，即可开始。"
+        : isPageTranslateActive
+          ? "滚动后会继续翻译，停止后保留已完成的译文。"
+          : "先翻译可视区域，滚动后继续。";
   const isNarrationActive =
     narrationStatus === "playing" || narrationStatus === "paused";
   const narrationButtonText = isChangingArticleNarration
@@ -62,7 +77,11 @@ export function QuickActionsPanel({
           className={`btn popup-page-translate-btn${isPageTranslateActive ? " btn-secondary popup-page-translate-btn--stop" : " btn-primary"}`}
           onClick={onTogglePageTranslate}
           disabled={
-            !appEnabled || isTogglingPageTranslate || isChangingPageDisplayMode
+            isTogglingPageTranslate ||
+            isChangingPageDisplayMode ||
+            pageLoading ||
+            (!isPageTranslateActive &&
+              (!appEnabled || !pageSupported || !canTranslate))
           }
           aria-busy={isTogglingPageTranslate}
           title={
@@ -80,6 +99,9 @@ export function QuickActionsPanel({
               : "翻译该页面"}
         </button>
       </div>
+      <p className="popup-page-hint" role="status">
+        {pageHint}
+      </p>
       <div className="popup-page-display">
         <span className="popup-page-display__label">页面显示</span>
         <div
@@ -121,7 +143,12 @@ export function QuickActionsPanel({
         aria-checked={siteAutoTranslateEnabled}
         aria-busy={isTogglingSiteAutoTranslate}
         onClick={onToggleSiteAutoTranslate}
-        disabled={!appEnabled || !activeOrigin || isTogglingSiteAutoTranslate}
+        disabled={
+          !appEnabled ||
+          !activeOrigin ||
+          pageLoading ||
+          isTogglingSiteAutoTranslate
+        }
         title={
           !activeOrigin
             ? "当前页面不支持（仅 http/https）"
@@ -150,7 +177,13 @@ export function QuickActionsPanel({
             type="button"
             className={`btn popup-article-narration__toggle${isNarrationActive ? " popup-article-narration__toggle--active" : ""}`}
             onClick={onToggleArticleNarration}
-            disabled={!appEnabled || isChangingArticleNarration}
+            disabled={
+              !appEnabled ||
+              !pageSupported ||
+              pageLoading ||
+              articleNarrationLoading ||
+              isChangingArticleNarration
+            }
             title="先点击正文中的段落，再点朗读；默认从当前屏幕可见段开始。开始后可在页面控制条选择原文、译文、英美音和语速"
           >
             {narrationButtonText}

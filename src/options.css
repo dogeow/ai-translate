@@ -2694,19 +2694,18 @@ body {
     position: relative;
     width: 100%;
     height: auto;
-    flex-direction: row;
-    align-items: center;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 12px;
     padding: 12px 16px;
     border-right: none;
     border-bottom: 1px solid var(--border-default);
-    overflow-x: auto;
-    overflow-y: hidden;
+    overflow: visible;
   }
 
   .sidebar-brand {
     margin-bottom: 0;
     padding: 0;
-    margin-right: 16px;
     flex-shrink: 0;
   }
 
@@ -2715,9 +2714,13 @@ body {
     gap: 2px;
     padding: 0;
     flex-shrink: 0;
+    overflow-x: auto;
+    padding-bottom: 4px;
   }
 
   .sidebar-nav-item {
+    flex: none;
+    width: auto;
     white-space: nowrap;
     padding: 6px 12px;
     font-size: 12px;
